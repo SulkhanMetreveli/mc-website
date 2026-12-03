@@ -132,6 +132,18 @@
     window.location.href = "/admin/login/";
   };
 
+  // Withdrawal request statuses as shown to clients (joint accounts add "awaiting_co_holder").
+  window.mcWithdrawalStatus = function (status) {
+    var m = {
+      awaiting_co_holder: ["Awaiting Co-Holder Confirmation", "info"],
+      pending: ["Submitted — Pending Review", "pending"],
+      in_transit_documents_review: ["In Review", "info"],
+      approved: ["Approved", "approved"],
+      rejected: ["Not Proceeding", "rejected"]
+    }[status] || [status, "neutral"];
+    return '<span class="status-pill ' + m[1] + '">' + m[0] + "</span>";
+  };
+
   window.mcEscape = function (s) {
     return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   };

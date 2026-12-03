@@ -12,11 +12,23 @@ import {
   getUser, getUserByEmail, createUser, saveUser, listUsers, publicUser, isSuperAdmin, hasApp,
   destroyAllSessionsFor, forgetDevices,
   getClient, saveClient, listClients, CLIENT_PROFILE_FIELDS,
+  accountOwnerUid, isCoHolder, listAccountHolders, holderSummary,
   getRecord, saveRecord, deleteRecord, listRecords, byDateDesc,
   REVIEW_STATUSES, VEHICLE_STATUSES, DOC_CATEGORIES, APP_KEYS,
 } from "./_lib/portal.mts";
 
 const s = (v: any) => { const t = String(v ?? "").trim(); return t ? t : null; };
+// Client list rows carry their joint-account role and the other holders' names.
+function withJoint(clients: any[]) {
+  return clients.map((c) => {
+    const owner = accountOwnerUid(c);
+    const others = clients.filter((o) => o.user_id !== c.user_id && accountOwnerUid(o) === owner);
+    return { ...c, joint_role: others.length ? (isCoHolder(c) ? "co_holder" : "primary") : null,
+      joint_with: others.map((o) => o.full_name), joint_owner: others.length ? owner : null };
+  });
+}
+const BANK_FIELDS = ["bank_account_holder_name", "bank_name", "bank_account_number", "bank_swift_bic", "bank_country"];
+
 const num = (v: any) => (v === "" || v === null || v === undefined ? null : (isNaN(Number(v)) ? null : Number(v)));
 
 export default async (req: Request) => {
@@ -117,12 +129,12 @@ export default async (req: Request) => {
       return json({
         stats: { clients: clients.length, onboarding: pend(onboarding).length, updates: pend(addr).length, withdrawals: pend(wd).length, documents: pend(docsub).length, generaldocs: pend(gendoc).length },
         pending: items,
-        clients: clients.sort(byDateDesc("created_at")),
+        clients: withJoint(clients).sort(byDateDesc("created_at")),
       });
     }
 
     if (seg === "clients") {
-      if (!id && method === "GET") return json({ clients: (await listClients()).sort(byDateDesc("created_at")) });
+      if (!id && method === "GET") return json({ clients: withJoint(await listClients()).sort(byDateDesc("created_at")) });
       if (!id && method === "POST") {
         const b = await readJson(req);
         const email = String(b.email || "").trim().toLowerCase();
@@ -145,13 +157,82 @@ export default async (req: Request) => {
       const profile = await getClient(id);
       if (!profile) return json({ error: "Client not found." }, { status: 404 });
       const uid = profile.user_id;
+      // Joint accounts: vehicles, statements, bank and withdrawals belong to the
+      // primary holder's record; a co-holder's page shows them read-only.
+      const owner = accountOwnerUid(profile);
+      const coHolder = owner !== uid;
+      // (Document routes act on the co-holder's own personal documents, so they stay allowed.)
+      if (coHolder && ["vehicles", "withdrawals"].includes(sub)) {
+        return json({ error: "This is a co-holder on a joint account. Manage vehicles and withdrawals on the primary holder's page." }, { status: 409 });
+      }
+
+      /* ------------------------------------------------- joint accounts */
+      // Add a co-holder: a new client, or an existing client with no shared data of their own.
+      if (sub === "joint" && !subId && method === "POST") {
+        if (coHolder) return json({ error: "Add co-holders from the primary holder's page." }, { status: 400 });
+        const b = await readJson(req);
+        const email = String(b.email || "").trim().toLowerCase();
+        if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: "A valid email is required." }, { status: 400 });
+        const existing = await getUserByEmail(email);
+        const existingProfile = existing && existing.is_client ? await getClient(existing.id) : null;
+        let coUid: string, password: string | null = null;
+        if (existingProfile) {
+          if (existingProfile.user_id === uid) return json({ error: "That is this client's own email." }, { status: 400 });
+          if (isCoHolder(existingProfile)) return json({ error: "That client is already a co-holder on another joint account." }, { status: 400 });
+          if (existingProfile.has_co_holders) return json({ error: "That client is the primary holder of another joint account." }, { status: 400 });
+          const [v, d, w] = await Promise.all([listRecords("vehicle", existingProfile.user_id), listRecords("document", existingProfile.user_id), listRecords("withdrawal", existingProfile.user_id)]);
+          if (v.length || d.length || w.length) {
+            return json({ error: `${existingProfile.full_name} already has ${[v.length && "vehicles", d.length && "statements", w.length && "withdrawal requests"].filter(Boolean).join(", ")} of their own. Remove or move those first, or add them as a new co-holder with a different email.` }, { status: 400 });
+          }
+          existingProfile.account_id = uid;
+          await saveClient(existingProfile);
+          coUid = existingProfile.user_id;
+        } else {
+          const fullName = s(b.full_name);
+          if (!fullName) return json({ error: "Full name is required for a new co-holder." }, { status: 400 });
+          const chosen = String(b.password || "");
+          if (chosen && chosen.length < 10) return json({ error: "Password must be at least 10 characters, or leave it blank to auto-generate one." }, { status: 400 });
+          let u = existing;
+          if (u) { u.is_client = true; await saveUser(u); }
+          else { password = chosen || randomPassword(); u = await createUser({ email, password_hash: await hashPassword(password), must_change_password: true, is_client: true }); }
+          const p: any = { user_id: u.id, full_name: fullName, email, client_reference: profile.client_reference || null, status: "active", created_at: nowIso(), account_id: uid };
+          for (const k of CLIENT_PROFILE_FIELDS) if (!(k in p)) p[k] = null;
+          await saveClient(p);
+          coUid = u.id;
+        }
+        profile.has_co_holders = true;
+        await saveClient(profile);
+        return json({ ok: true, user_id: coUid, email, password, linked_existing: !!existingProfile });
+      }
+      // Remove a co-holder: they become a solo client again (personal records kept, shared access gone).
+      if (sub === "unlink" && method === "POST") {
+        if (!coHolder) return json({ error: "Only a co-holder can be removed from a joint account." }, { status: 400 });
+        delete profile.account_id;
+        await saveClient(profile);
+        await destroyAllSessionsFor(uid);
+        const primary = await getClient(owner);
+        if (primary) {
+          primary.has_co_holders = (await listAccountHolders(owner)).length > 1;
+          await saveClient(primary);
+        }
+        return json({ ok: true });
+      }
 
       if (!sub && method === "GET") {
-        const [vehicles, documents, docsub, gendoc, onboarding, addrreq, withdrawals, user] = await Promise.all([
-          listRecords("vehicle", uid), listRecords("document", uid), listRecords("docsub", uid), listRecords("gendoc", uid),
-          listRecords("onboarding", uid), listRecords("addrreq", uid), listRecords("withdrawal", uid), getUser(uid),
+        const [vehicles, documents, ownDocs, docsub, gendoc, onboarding, addrreq, withdrawals, user, all] = await Promise.all([
+          listRecords("vehicle", owner), listRecords("document", owner), coHolder ? listRecords("document", uid) : Promise.resolve([]),
+          listRecords("docsub", uid), listRecords("gendoc", uid),
+          listRecords("onboarding", uid), listRecords("addrreq", uid), listRecords("withdrawal", owner), getUser(uid), listClients(),
         ]);
+        const holders = await listAccountHolders(owner, all);
+        const primary = holders.find((h) => h.user_id === owner);
+        documents.push(...ownDocs);
         return json({
+          joint: holders.length > 1 ? {
+            owner_uid: owner, role: coHolder ? "co_holder" : "primary", primary_name: primary ? primary.full_name : null,
+            holders: holders.map(holderSummary),
+            bank: coHolder && primary ? Object.fromEntries(BANK_FIELDS.map((k) => [k, primary[k] ?? null])) : null,
+          } : null,
           profile, user: user ? { ...publicUser(user), totp_enabled: !!user.totp_enabled, mfa_grace_until: user.mfa_grace_until || null } : null,
           vehicles: vehicles.sort((a, b) => String(a.vehicle_name).localeCompare(String(b.vehicle_name))),
           documents: documents.sort(byDateDesc("uploaded_at")),
@@ -167,6 +248,7 @@ export default async (req: Request) => {
         if (b.full_name !== undefined && !s(b.full_name)) return json({ error: "Full name is required." }, { status: 400 });
         for (const k of CLIENT_PROFILE_FIELDS) {
           if (k === "email") continue;
+          if (coHolder && BANK_FIELDS.includes(k)) continue; // the joint account's bank lives on the primary
           if (k in b) profile[k] = k === "status" ? (b.status === "suspended" ? "suspended" : "active") : s(b[k]);
         }
         await saveClient(profile);

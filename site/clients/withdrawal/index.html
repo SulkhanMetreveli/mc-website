@@ -36,6 +36,11 @@
     </p>
 
     <div id="formAlert"></div>
+    <div id="jointCard" class="card" style="display:none;">
+      <h2>Joint Account Requests</h2>
+      <p style="font-size:0.8125rem; color:var(--gray); margin-bottom:1rem;" id="jointIntro"></p>
+      <div id="jointRequests"></div>
+    </div>
     <div id="noVehiclesNotice" style="display:none;" class="alert info">
       No investment vehicles are on file for your account yet, so pick the currency manually
       below. Once your account is set up with one or more vehicles, you'll be able to select
@@ -264,14 +269,17 @@
           additional_notes: null
         };
 
-        await window.mcApi('/client/withdrawals', { method: 'POST', body: payload });
+        var res = await window.mcApi('/client/withdrawals', { method: 'POST', body: payload });
 
         form.reset();
         amountInput.disabled = true;
         document.getElementById('vehicleBalanceHint').textContent = '';
         document.getElementById('currencyHint').textContent = '';
         currencySelect.disabled = false;
-        showAlert('Your withdrawal request has been submitted. A member of our operations team will contact you to verify the request before any funds are released.', 'success');
+        showAlert(res && res.awaiting_co_holder
+          ? 'Your withdrawal request has been saved. Because this is a joint account, ' + window.mcEscape(otherHolderNames()) + ' must now confirm it by signing in to their own portal. Once confirmed, our operations team will contact you to verify it before any funds are released.'
+          : 'Your withdrawal request has been submitted. A member of our operations team will contact you to verify the request before any funds are released.', 'success');
+        loadJoint();
       } catch (err) {
         console.error(err);
         showAlert(err.message || 'Something went wrong submitting your request. Please try again, or reach us via the Contact page.', 'error');
@@ -281,10 +289,62 @@
       }
     });
 
+    // ---------------- joint accounts ----------------
+    var jointInfo = null;
+    function otherHolderNames() {
+      if (!jointInfo) return 'the other account holder';
+      return jointInfo.holders.filter(function (h) { return !h.you; }).map(function (h) { return h.full_name; }).join(' or ') || 'the other account holder';
+    }
+    async function loadJoint() {
+      var res;
+      try { res = await window.mcApi('/client/withdrawals'); } catch (e) { return; }
+      jointInfo = res.joint;
+      if (!jointInfo) return;
+      document.getElementById('jointCard').style.display = '';
+      document.getElementById('jointIntro').textContent = 'This is a joint account with ' + otherHolderNames() +
+        '. A withdrawal requested by one holder only goes to our operations team once another holder has confirmed it in their own portal.';
+      var rows = (res.requests || []).slice(0, 10);
+      var el = document.getElementById('jointRequests');
+      if (!rows.length) { el.innerHTML = '<p style="color:var(--gray-light); font-size:0.875rem;">No withdrawal requests yet.</p>'; return; }
+      var html = '';
+      rows.forEach(function (r) {
+        var what = (r.withdrawal_type === 'full' ? 'Full balance' : fmtMoney(r.amount, r.currency)) + ' · ' + currencyLabel(r.currency);
+        html += '<div class="request-detail-box">' + window.mcWithdrawalStatus(r.status) +
+          '<dl>' +
+          '<dt>Request</dt><dd>' + window.mcEscape(what) + '</dd>' +
+          '<dt>Requested By</dt><dd>' + (r.mine ? 'You' : window.mcEscape(r.submitted_by_name || 'Another holder')) + ' · ' + new Date(r.submitted_at).toLocaleString() + '</dd>' +
+          (r.confirmed_by_name ? '<dt>Confirmed By</dt><dd>' + window.mcEscape(r.confirmed_by_name) + '</dd>' : '') +
+          '<dt>Reason</dt><dd>' + window.mcEscape(r.reason || '—') + '</dd>' +
+          (r.status === 'rejected' && r.reviewer_notes ? '<dt>Note</dt><dd>' + window.mcEscape(r.reviewer_notes) + '</dd>' : '') +
+          '</dl>' +
+          (r.can_confirm ? '<div style="margin-top:0.75rem;"><button type="button" class="btn-small approve" data-confirm="' + r.id + '">Confirm Withdrawal</button><button type="button" class="btn-small reject" data-decline="' + r.id + '">Decline</button></div>'
+            : (r.status === 'awaiting_co_holder' && r.mine ? '<div style="margin-top:0.75rem;"><span style="font-size:0.8125rem; color:var(--gray);">Waiting for ' + window.mcEscape(otherHolderNames()) + ' to confirm.</span> <button type="button" class="btn-small" data-cancel="' + r.id + '">Cancel Request</button></div>' : '')) +
+          '</div>';
+      });
+      el.innerHTML = html;
+      function bind(attr, action, ask, done) {
+        el.querySelectorAll('[' + attr + ']').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            var body = {};
+            if (action === 'decline') { var n = prompt('Decline this withdrawal? Optionally add a note for the other holder:'); if (n === null) return; body.note = n; }
+            else if (!confirm(ask)) return;
+            b.disabled = true;
+            try { await window.mcApi('/client/withdrawals/' + b.getAttribute(attr) + '/' + action, { method: 'POST', body: body }); showAlert(done, 'success'); }
+            catch (err) { showAlert(err.message, 'error'); }
+            loadJoint();
+          });
+        });
+      }
+      bind('data-confirm', 'confirm', 'Confirm this withdrawal? It will be sent to our operations team, who will contact you to verify it before any funds are released.', 'Thank you — the withdrawal is confirmed and now with our operations team.');
+      bind('data-decline', 'decline', '', 'The withdrawal request was declined.');
+      bind('data-cancel', 'cancel', 'Cancel your withdrawal request?', 'Your withdrawal request was cancelled.');
+    }
+
     (async function init() {
       var session = await window.mcRequireSession('/clients/withdrawal/');
       if (!session) return;
       mcSession = session;
+      loadJoint();
       var vehicleRows = [];
       try { vehicleRows = (await window.mcApi('/client/vehicles')).vehicles; } catch (e) {}
       vehicles = vehicleRows || [];

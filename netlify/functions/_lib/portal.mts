@@ -188,8 +188,34 @@ export async function listClients(): Promise<ClientProfile[]> {
   return listJson<ClientProfile>(portalStore(), "client:");
 }
 
-// The request statuses used across every review workflow.
+/* -------------------------------------------------------- joint accounts -- */
+// A joint account is a primary holder plus co-holders. A co-holder's profile
+// has `account_id` = the primary's user id. Shared data (vehicles, Document
+// Center statements, bank details, withdrawals) is stored under the primary's
+// uid; personal data (login, 2FA, KYC, address) stays under each holder.
+export function accountOwnerUid(p: ClientProfile) {
+  return p.account_id || p.user_id;
+}
+export function isCoHolder(p: ClientProfile) {
+  return !!p.account_id && p.account_id !== p.user_id;
+}
+// Every holder of the account owned by ownerUid, primary first. Pass `all` to
+// avoid re-listing when the caller already has the client list.
+export async function listAccountHolders(ownerUid: string, all?: ClientProfile[]): Promise<ClientProfile[]> {
+  const clients = all || (await listClients());
+  const primary = clients.find((c) => c.user_id === ownerUid);
+  const co = clients.filter((c) => c.account_id === ownerUid && c.user_id !== ownerUid)
+    .sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
+  return primary ? [primary, ...co] : co;
+}
+export function holderSummary(p: ClientProfile) {
+  return { user_id: p.user_id, full_name: p.full_name, email: p.email, status: p.status, role: isCoHolder(p) ? "co_holder" : "primary" };
+}
+
+// The request statuses used across every review workflow. Withdrawals on a
+// joint account start as "awaiting_co_holder" until another holder confirms.
 export const REVIEW_STATUSES = ["pending", "in_transit_documents_review", "approved", "rejected"];
+export const WITHDRAWAL_AWAITING = "awaiting_co_holder";
 export const VEHICLE_STATUSES = [
   "active", "on_hold", "liquidating", "withdrawing", "in_transfer_awaiting_client",
   "in_transfer", "in_transit_documents_review", "liquidated", "rejected",
@@ -197,12 +223,21 @@ export const VEHICLE_STATUSES = [
 export const DOC_CATEGORIES = ["statement", "tax", "agreement", "passport", "proof_of_address", "other"];
 
 /* ----------------------------------------------------------- file access -- */
-// Who may read a stored file, decided purely from its key.
-export function canReadFile(user: User, key: string) {
+// Who may read a stored file, decided from its key (and, for statements on a
+// joint account, the reader's profile).
+//   client-documents/<owner>/…  the owner, any co-holder of that account, or a Client Dashboard admin
+//   kyc-files/<uid>/…           that holder only (KYC is personal), or a Client Dashboard admin
+export async function canReadFile(user: User, key: string) {
   const [bucket, owner] = key.split("/");
   if (bucket === "client-documents" || bucket === "kyc-files") {
-    if (user.is_client && owner === user.id) return true;
-    return hasApp(user, "client_dashboard");
+    if (hasApp(user, "client_dashboard")) return true;
+    if (!user.is_client) return false;
+    if (owner === user.id) return true;
+    if (bucket === "client-documents") {
+      const p = await getClient(user.id);
+      return !!p && isCoHolder(p) && p.account_id === owner;
+    }
+    return false;
   }
   if (bucket === "dms-files") return hasApp(user, "dms");
   return false;

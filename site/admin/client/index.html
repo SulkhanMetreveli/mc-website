@@ -29,6 +29,7 @@
     <p class="page-subtitle" id="clientSubtitle"></p>
 
     <div id="pageAlert"></div>
+    <div id="jointBanner"></div>
 
     <!-- PROFILE -->
     <div class="section-block">
@@ -68,12 +69,14 @@
             <div class="field"><label for="p_country">Country</label><input type="text" id="p_country"></div>
           </div>
         </div>
-        <div class="form-section">
+        <div class="form-section" id="bankSection">
           <h3>Banking Details (On File)</h3>
-          <p style="font-size:0.8125rem; color:var(--gray); margin-bottom:1rem;">
+          <div id="jointBankNote" style="display:none;"></div>
+          <p style="font-size:0.8125rem; color:var(--gray); margin-bottom:1rem;" id="bankHint">
             Optional. For your records only — saving here does not move money or verify
             anything, and does not go through the client-facing update/review flow.
           </p>
+          <div id="bankFields">
           <div class="form-row">
             <div class="field"><label for="p_bank_account_holder_name">Account Holder Name</label><input type="text" id="p_bank_account_holder_name"></div>
             <div class="field"><label for="p_bank_name">Bank Name</label><input type="text" id="p_bank_name"></div>
@@ -82,6 +85,7 @@
             <div class="field"><label for="p_bank_account_number">Account Number / IBAN</label><input type="text" id="p_bank_account_number"></div>
             <div class="field"><label for="p_bank_swift_bic">SWIFT / BIC</label><input type="text" id="p_bank_swift_bic"></div>
             <div class="field"><label for="p_bank_country">Bank Country</label><input type="text" id="p_bank_country"></div>
+          </div>
           </div>
         </div>
         <button type="submit" class="btn-primary" id="profileSaveBtn">Save Profile</button>
@@ -98,11 +102,31 @@
         <p style="font-size:0.75rem; color:var(--gray-light); margin-top:0.75rem;" id="mfaStatusNote"></p>
         <p style="font-size:0.75rem; color:var(--gray-light); margin-top:0.5rem;">Reset Two-Factor removes the client's authenticator (after you've verified them by phone) and gives them 7 days to set up a new one.</p>
       </div>
+      <div class="card" style="margin-top:1rem;" id="jointCard">
+        <h2>Joint Account</h2>
+        <p style="font-size:0.8125rem; color:var(--gray); margin-bottom:1rem;">
+          Co-holders have their own login, two-factor and KYC, and share this client's
+          investment vehicles, statements, bank account and withdrawals. A withdrawal requested
+          by one holder must be confirmed by another in their own portal before it reaches review.
+        </p>
+        <div id="jointHolders"></div>
+        <form id="jointForm" novalidate style="margin-top:1rem;">
+          <h3 style="font-size:0.8125rem; color:var(--gray); margin-bottom:0.75rem;">Add a Co-Holder</h3>
+          <div class="inline-form-grid">
+            <div class="field"><label for="j_email">Email <span class="required">*</span></label><input type="email" id="j_email" required></div>
+            <div class="field"><label for="j_full_name">Full Name</label><input type="text" id="j_full_name" placeholder="Needed for a new client"></div>
+            <div class="field"><label for="j_password">Temporary Password</label><input type="text" id="j_password" placeholder="Blank = auto-generate"></div>
+          </div>
+          <p style="font-size:0.75rem; color:var(--gray-light); margin-bottom:0.75rem;">If the email already belongs to a client with no vehicles, statements or withdrawals of their own, that client is linked. Otherwise a new client login is created and the temporary password is shown once — nothing is emailed.</p>
+          <button type="submit" class="btn-small" id="jointAddBtn">Add Co-Holder</button>
+        </form>
+      </div>
     </div>
 
     <!-- INVESTMENT VEHICLES -->
     <div class="section-block" id="vehiclesSection">
       <h2>Investment Vehicles</h2>
+      <div id="sharedNoteVehicles"></div>
       <div class="card">
         <div id="vehiclesTable"></div>
         <h3 style="margin-top:1.5rem; margin-bottom:0.75rem; font-size:0.8125rem; color:var(--gray);" id="vehicleFormTitle">Add a Vehicle</h3>
@@ -155,6 +179,7 @@
     <!-- DOCUMENTS -->
     <div class="section-block" id="documentsSection">
       <h2>Documents</h2>
+      <div id="sharedNoteDocuments"></div>
       <div class="card">
         <div id="documentsTable"></div>
         <h3 style="margin-top:1.5rem; margin-bottom:0.75rem; font-size:0.8125rem; color:var(--gray);" id="documentFormTitle">Upload a Document</h3>
@@ -217,6 +242,7 @@
     <!-- WITHDRAWAL REQUESTS -->
     <div class="section-block" id="withdrawalsSection">
       <h2>Withdrawal Requests</h2>
+      <div id="sharedNoteWithdrawals"></div>
       <div class="card"><div id="withdrawalRequestsContent"><p style="color:var(--gray-light); font-size:0.875rem;">Loading…</p></div></div>
     </div>
   </main>
@@ -250,7 +276,8 @@
       pending: { label: 'Pending', cls: 'pending' },
       in_transit_documents_review: { label: 'In Transit — Documents in Review', cls: 'info' },
       approved: { label: 'Approved', cls: 'approved' },
-      rejected: { label: 'Rejected', cls: 'rejected' }
+      rejected: { label: 'Rejected', cls: 'rejected' },
+      awaiting_co_holder: { label: 'Awaiting Co-Holder', cls: 'info' }
     };
 
     function statusPill(status) {
@@ -286,9 +313,14 @@
     }
 
     var data = null;
+    var joint = null, coHolder = false;
+    function esc(v) { return window.mcEscape ? window.mcEscape(v == null ? '' : String(v)) : String(v == null ? '' : v); }
     async function loadAll() {
       try { data = await window.mcApi('/admin/clients/' + targetUserId); }
       catch (err) { document.getElementById('clientTitle').textContent = 'Client not found'; showAlert(err.message, 'error'); return null; }
+      joint = data.joint || null;
+      coHolder = !!(joint && joint.role === 'co_holder');
+      loadJoint();
       loadProfile(); loadVehicles(); loadDocuments(); loadDocumentSubmissions(); loadGeneralDocumentSubmissions(); loadOnboarding(); loadAddressRequests(); loadWithdrawalRequests();
       return data;
     }
@@ -389,6 +421,75 @@
       document.getElementById('p_country').value = addr.country || '';
     }
 
+    // ---------------- JOINT ACCOUNT ----------------
+    function loadJoint() {
+      var primaryLink = joint ? '<a href="/admin/client/?u=' + encodeURIComponent(joint.owner_uid) + '">' + esc(joint.primary_name || 'the primary holder') + '</a>' : '';
+      document.getElementById('jointBanner').innerHTML = coHolder
+        ? '<div class="alert info" style="margin-bottom:1.5rem;"><strong>Co-holder on ' + primaryLink + '\'s joint account.</strong> Vehicles, statements, the bank account and withdrawals are shared and managed on the primary holder\'s page. Login, two-factor, KYC and address are personal and managed here.</div>'
+        : '';
+      // Bank details: shared, held on the primary.
+      var bankNote = document.getElementById('jointBankNote');
+      document.getElementById('bankFields').style.display = coHolder ? 'none' : '';
+      document.getElementById('bankHint').style.display = coHolder ? 'none' : '';
+      if (coHolder) {
+        var b = joint.bank || {};
+        bankNote.style.display = '';
+        bankNote.innerHTML = '<p style="font-size:0.8125rem; color:var(--gray);">The joint account\'s bank details are held on ' + primaryLink + '\'s profile' +
+          (b.bank_name ? ': ' + esc(b.bank_account_holder_name || '') + ' — ' + esc(b.bank_name) + (b.bank_country ? ' (' + esc(b.bank_country) + ')' : '') + ', ' + esc(b.bank_account_number || '') : ' (none on file yet)') + '.</p>';
+      } else if (joint) {
+        bankNote.style.display = '';
+        bankNote.innerHTML = '<p style="font-size:0.8125rem; color:var(--gray);">Shared by all holders of this joint account.</p>';
+      } else bankNote.style.display = 'none';
+      // Shared-section notes on a co-holder's page.
+      var shared = coHolder ? '<p style="font-size:0.8125rem; color:var(--gray); margin-bottom:0.75rem;">Shared with the joint account — read-only here. <a href="/admin/client/?u=' + encodeURIComponent(joint.owner_uid) + '">Manage on the primary holder\'s page →</a></p>' : '';
+      document.getElementById('sharedNoteVehicles').innerHTML = shared;
+      document.getElementById('sharedNoteWithdrawals').innerHTML = shared;
+      document.getElementById('sharedNoteDocuments').innerHTML = coHolder ? '<p style="font-size:0.8125rem; color:var(--gray); margin-bottom:0.75rem;">Joint-account statements are shown read-only (manage them on <a href="/admin/client/?u=' + encodeURIComponent(joint.owner_uid) + '">the primary holder\'s page</a>). Documents uploaded here are personal to this holder.</p>' : '';
+      document.getElementById('vehicleForm').style.display = coHolder ? 'none' : '';
+      document.getElementById('vehicleFormTitle').style.display = coHolder ? 'none' : '';
+      if (!document.getElementById('d_id').value) document.getElementById('documentFormTitle').textContent = coHolder ? 'Upload a Personal Document (only this holder sees it)' : 'Upload a Document';
+
+      // Holders list + add/remove.
+      var el = document.getElementById('jointHolders');
+      document.getElementById('jointForm').style.display = coHolder ? 'none' : '';
+      if (!joint) { el.innerHTML = '<p style="color:var(--gray-light); font-size:0.875rem;">Not a joint account. Add a co-holder below to make it one.</p>'; return; }
+      var rows = '';
+      joint.holders.forEach(function (h) {
+        var me = h.user_id === targetUserId;
+        rows += '<tr><td>' + (me ? '<strong>' + esc(h.full_name) + '</strong> (this page)' : '<a href="/admin/client/?u=' + encodeURIComponent(h.user_id) + '">' + esc(h.full_name) + '</a>') + '</td>' +
+          '<td>' + esc(h.email) + '</td><td>' + (h.role === 'primary' ? 'Primary holder' : 'Co-holder') + '</td>' +
+          '<td>' + (h.status === 'suspended' ? '<span class="status-pill rejected">Suspended</span>' : '<span class="status-pill approved">Active</span>') + '</td>' +
+          '<td>' + (h.role === 'co_holder' ? '<button type="button" class="btn-small danger" data-unlink="' + esc(h.user_id) + '" data-name="' + esc(h.full_name) + '">Remove from Joint Account</button>' : '') + '</td></tr>';
+      });
+      el.innerHTML = '<table class="admin-table"><thead><tr><th>Holder</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+      el.querySelectorAll('[data-unlink]').forEach(function (btn) {
+        btn.addEventListener('click', async function () {
+          if (!confirm('Remove ' + btn.getAttribute('data-name') + ' from this joint account? They become a separate client again: they keep their login and KYC, lose access to the shared vehicles, statements and withdrawals, and are signed out now.')) return;
+          try {
+            await window.mcApi('/admin/clients/' + encodeURIComponent(btn.getAttribute('data-unlink')) + '/unlink', { method: 'POST' });
+            showAlert(btn.getAttribute('data-name') + ' was removed from the joint account.', 'success');
+          } catch (err) { showAlert(err.message, 'error'); }
+          refresh();
+        });
+      });
+    }
+
+    document.getElementById('jointForm').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var email = document.getElementById('j_email').value.trim();
+      if (!email) { showAlert('Enter the co-holder\'s email.', 'error'); return; }
+      var btn = document.getElementById('jointAddBtn');
+      btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        var r = await act('/joint', 'POST', { email: email, full_name: document.getElementById('j_full_name').value.trim(), password: document.getElementById('j_password').value });
+        e.target.reset();
+        await refresh();
+        showAlert(r.linked_existing ? 'Existing client ' + esc(email) + ' is now a co-holder on this account.'
+          : 'Co-holder added. Login: <strong>' + esc(r.email) + '</strong>' + (r.password ? '<br><strong>Temporary password:</strong> ' + esc(r.password) + '<br>Send it over a secure channel — they must set their own and set up two-factor at first sign-in, then complete their own onboarding/KYC.' : ' (they already had a login and keep their password).'), 'success');
+      } catch (err) { showAlert('Could not add co-holder: ' + err.message, 'error'); }
+      finally { btn.disabled = false; btn.textContent = 'Add Co-Holder'; }
+    });
+
     // ---------------- INVESTMENT VEHICLES ----------------
     function loadVehicles() {
       var vehicles = (data && data.vehicles) || [];
@@ -408,9 +509,9 @@
           '<td>' + (v.inception_performance_pct ?? '—') + '%</td>' +
           '<td>' + (v.as_of_date || '—') + '</td>' +
           '<td>' + vehicleStatusLabel(v.status) + '</td>' +
-          '<td>' +
+          '<td>' + (coHolder ? '' :
             '<button type="button" class="btn-small" data-edit-vehicle=\'' + JSON.stringify(v).replace(/'/g, "&#39;") + '\'>Edit</button>' +
-            '<button type="button" class="btn-small danger" data-delete-vehicle="' + v.id + '">Delete</button>' +
+            '<button type="button" class="btn-small danger" data-delete-vehicle="' + v.id + '">Delete</button>') +
           '</td>' +
         '</tr>';
       });
@@ -494,14 +595,15 @@
       }
       var rows = '';
       docs.forEach(function (d) {
+        var sharedDoc = coHolder && d.user_id && d.user_id !== targetUserId;
         rows += '<tr>' +
-          '<td>' + d.title + '</td>' +
+          '<td>' + d.title + (sharedDoc ? ' <span class="status-pill neutral">Joint account</span>' : '') + '</td>' +
           '<td style="text-transform:capitalize;">' + d.category + '</td>' +
           '<td>' + new Date(d.uploaded_at).toLocaleDateString() + '</td>' +
           '<td><a href="#" data-view-doc="' + d.storage_path + '">View</a></td>' +
-          '<td>' +
+          '<td>' + (sharedDoc ? '' :
             '<button type="button" class="btn-small" data-edit-doc=\'' + JSON.stringify({ id: d.id, title: d.title, category: d.category, file_name: d.file_name || '' }).replace(/'/g, "&#39;") + '\'>Edit</button>' +
-            '<button type="button" class="btn-small danger" data-delete-doc="' + d.id + '">Delete</button>' +
+            '<button type="button" class="btn-small danger" data-delete-doc="' + d.id + '">Delete</button>') +
           '</td>' +
         '</tr>';
       });
@@ -541,7 +643,7 @@
       var fileInput = document.getElementById('d_file');
       fileInput.required = true;
       document.getElementById('d_file_label').textContent = 'File';
-      document.getElementById('documentFormTitle').textContent = 'Upload a Document';
+      document.getElementById('documentFormTitle').textContent = coHolder ? 'Upload a Personal Document (only this holder sees it)' : 'Upload a Document';
       document.getElementById('documentUploadBtn').textContent = 'Upload';
       document.getElementById('documentCancelBtn').style.display = 'none';
     }
@@ -846,18 +948,25 @@
           statusPill(r.status) +
           '<dl>' +
           '<dt>Submitted</dt><dd>' + new Date(r.submitted_at).toLocaleString() + '</dd>' +
+          (r.submitted_by_name && joint ? '<dt>Requested By</dt><dd>' + esc(r.submitted_by_name) + '</dd>' : '') +
+          (r.confirmed_by_name ? '<dt>Confirmed By</dt><dd>' + esc(r.confirmed_by_name) + ' · ' + new Date(r.confirmed_at).toLocaleString() + '</dd>' : '') +
+          (r.reviewer_notes && r.status === 'rejected' ? '<dt>Note</dt><dd>' + esc(r.reviewer_notes) + '</dd>' : '') +
           '<dt>Type</dt><dd>' + (r.withdrawal_type === 'full' ? 'Full balance' : 'Partial') + '</dd>' +
           (r.amount !== null ? '<dt>Amount</dt><dd>' + fmtMoney(r.amount, r.currency) + '</dd>' : '') +
           '<dt>Currency</dt><dd>' + r.currency + '</dd>' +
           '<dt>Reason</dt><dd>' + r.reason + '</dd>' +
           (r.additional_notes ? '<dt>Client Notes</dt><dd>' + r.additional_notes + '</dd>' : '') +
           '</dl>' +
-          (isOpenStatus(r.status) ?
+          (r.status === 'awaiting_co_holder' ?
+            '<div style="margin-top:0.5rem; font-size:0.75rem; color:var(--gray-light);">Waiting for another holder to confirm in their portal — it reaches the review queue once confirmed.</div>' :
+          isOpenStatus(r.status) && !coHolder ?
             '<div style="margin-top:0.75rem;">' +
               (r.status === 'pending' ? '<button type="button" class="btn-small" data-wd-review="' + r.id + '">Mark In Review</button>' : '') +
               '<button type="button" class="btn-small approve" data-wd-approve="' + r.id + '">Approve</button>' +
               '<button type="button" class="btn-small reject" data-wd-reject="' + r.id + '">Reject</button>' +
             '</div>' :
+          isOpenStatus(r.status) ?
+            '<div style="margin-top:0.5rem; font-size:0.75rem; color:var(--gray-light);">Open — review it on the primary holder\'s page.</div>' :
             '<div style="margin-top:0.5rem; font-size:0.75rem; color:var(--gray-light);">Reviewed ' + (r.reviewed_at ? new Date(r.reviewed_at).toLocaleString() : '') + '</div>') +
         '</div>';
       });

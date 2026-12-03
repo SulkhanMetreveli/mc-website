@@ -13,7 +13,7 @@ import {
   portalStore, portalFiles, getUserByEmail, saveUser, publicUser, getClient,
   createSession, sessionCookie, clearSessionCookie, destroySession, destroyAllSessionsFor,
   getAuth, mfaOk, mfaRequiredResponse, markSessionMfa, trustDevice, deviceTrusted, forgetDevices,
-  canReadFile,
+  canReadFile, isCoHolder, accountOwnerUid,
 } from "./_lib/portal.mts";
 
 export default async (req: Request) => {
@@ -43,7 +43,10 @@ export default async (req: Request) => {
     if (portal === "client" && !u!.is_client) return json({ error: "Access denied. This login is not a client account." }, { status: 403 });
     if (portal === "client") {
       const profile = await getClient(u!.id);
-      if (profile && profile.status === "suspended") return json({ error: "This account is suspended. Please contact Met Capital." }, { status: 403 });
+      // A co-holder is also blocked when the joint account's primary holder is suspended.
+      const owner = profile && isCoHolder(profile) ? await getClient(accountOwnerUid(profile)) : profile;
+      if ((profile && profile.status === "suspended") || (owner && owner.status === "suspended"))
+        return json({ error: "This account is suspended. Please contact Met Capital." }, { status: 403 });
     }
     await clearLoginFailures(st, email);
     if (!u!.mfa_grace_until) { u!.mfa_grace_until = freshGrace(); }
@@ -108,7 +111,7 @@ export default async (req: Request) => {
   if (seg === "files" && method === "GET") {
     const key = parts.slice(1).map(decodeURIComponent).join("/");
     if (!key || key.includes("..")) return json({ error: "Bad path." }, { status: 400 });
-    if (!canReadFile(user, key)) return json({ error: "Not authorized." }, { status: 403 });
+    if (!(await canReadFile(user, key))) return json({ error: "Not authorized." }, { status: 403 });
     return streamFile(portalFiles(), key, { download: url.searchParams.get("download") === "1" });
   }
 

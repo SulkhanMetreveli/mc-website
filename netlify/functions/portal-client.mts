@@ -7,7 +7,8 @@ import type { Config } from "@netlify/functions";
 import { json, readJson, newId, nowIso, claimUpload } from "./_lib/common.mts";
 import {
   portalStore, portalFiles, getAuth, mfaOk, mfaRequiredResponse, getClient,
-  listRecords, saveRecord, byDateDesc,
+  listRecords, getRecord, saveRecord, byDateDesc,
+  accountOwnerUid, isCoHolder, listAccountHolders, WITHDRAWAL_AWAITING,
 } from "./_lib/portal.mts";
 
 const s = (v: any) => { const t = String(v ?? "").trim(); return t ? t : null; };
@@ -15,7 +16,7 @@ const s = (v: any) => { const t = String(v ?? "").trim(); return t ? t : null; }
 export default async (req: Request) => {
   const url = new URL(req.url);
   const parts = url.pathname.replace(/^\/api\/portal\/client\/?/, "").split("/").filter(Boolean);
-  const [seg] = parts;
+  const [seg, rid, action] = parts;
   const method = req.method;
 
   const auth = await getAuth(req);
@@ -27,6 +28,19 @@ export default async (req: Request) => {
   if (!profile) return json({ error: "Client profile not found." }, { status: 404 });
   if (profile.status === "suspended") return json({ error: "This account is suspended." }, { status: 403 });
 
+  // Joint accounts: shared data (vehicles, statements, withdrawals) lives under
+  // the primary holder's uid; KYC and address requests stay under each holder.
+  const owner = accountOwnerUid(profile);
+  const ownerProfile = owner === uid ? profile : await getClient(owner);
+  if (!ownerProfile) return json({ error: "Joint account not found. Please contact Met Capital." }, { status: 404 });
+  if (ownerProfile.status === "suspended") return json({ error: "This account is suspended." }, { status: 403 });
+  // Only primaries flagged has_co_holders (set by the admin API) and co-holders need the holder list.
+  const holders = isCoHolder(profile) || profile.has_co_holders ? await listAccountHolders(owner) : [profile];
+  const joint = holders.length > 1;
+  const jointInfo = joint ? {
+    holders: holders.map((h) => ({ user_id: h.user_id, full_name: h.full_name, you: h.user_id === uid, primary: h.user_id === owner })),
+  } : null;
+
   const files = portalFiles(), meta = portalStore();
   async function claim(uploadId: any, key: string) {
     const f = await claimUpload(files, meta, String(uploadId || ""), uid, key);
@@ -37,20 +51,59 @@ export default async (req: Request) => {
 
   try {
     if (seg === "overview" && method === "GET") {
-      const vehicles = (await listRecords("vehicle", uid)).sort((a, b) => String(a.vehicle_name).localeCompare(String(b.vehicle_name)));
-      return json({ profile, vehicles });
+      const [vehicles, wds] = await Promise.all([listRecords("vehicle", owner), joint ? listRecords("withdrawal", owner) : Promise.resolve([])]);
+      // Withdrawals another holder asked for that are waiting for this holder.
+      const awaiting_you = wds.filter((w: any) => w.status === WITHDRAWAL_AWAITING && w.submitted_by !== uid).length;
+      return json({
+        profile: { ...profile, client_reference: profile.client_reference || ownerProfile.client_reference },
+        vehicles: vehicles.sort((a, b) => String(a.vehicle_name).localeCompare(String(b.vehicle_name))),
+        joint: jointInfo, awaiting_you,
+      });
     }
     if (seg === "vehicles" && method === "GET") {
-      const vehicles = (await listRecords("vehicle", uid)).sort((a, b) => String(a.vehicle_name).localeCompare(String(b.vehicle_name)));
+      const vehicles = (await listRecords("vehicle", owner)).sort((a, b) => String(a.vehicle_name).localeCompare(String(b.vehicle_name)));
       return json({ vehicles });
     }
     if (seg === "documents" && method === "GET") {
-      return json({ documents: (await listRecords("document", uid)).sort(byDateDesc("uploaded_at")) });
+      // The account's statements, plus this holder's own approved personal documents (co-holders).
+      const docs = await listRecords("document", owner);
+      if (owner !== uid) docs.push(...(await listRecords("document", uid)));
+      return json({ documents: docs.sort(byDateDesc("uploaded_at")) });
     }
 
     /* -------------------------------------------------------- withdrawals */
-    if (seg === "withdrawals" && method === "GET") {
-      return json({ requests: (await listRecords("withdrawal", uid)).sort(byDateDesc("submitted_at")) });
+    if (seg === "withdrawals" && !rid && method === "GET") {
+      const requests = (await listRecords("withdrawal", owner)).sort(byDateDesc("submitted_at")).map((w: any) => ({
+        ...w,
+        mine: !w.submitted_by || w.submitted_by === uid,
+        can_confirm: w.status === WITHDRAWAL_AWAITING && w.submitted_by !== uid,
+      }));
+      return json({ requests, joint: jointInfo });
+    }
+
+    // Joint accounts: another holder confirms or declines; the requester can cancel.
+    if (seg === "withdrawals" && rid && method === "POST" && ["confirm", "decline", "cancel"].includes(action)) {
+      const w: any = await getRecord("withdrawal", owner, rid);
+      if (!w) return json({ error: "Request not found." }, { status: 404 });
+      if (w.status !== WITHDRAWAL_AWAITING) return json({ error: "This request is no longer waiting for confirmation." }, { status: 400 });
+      const mine = w.submitted_by === uid;
+      const note = s((await readJson(req)).note);
+      if (action === "cancel") {
+        if (!mine) return json({ error: "Only the holder who made the request can cancel it." }, { status: 403 });
+        w.status = "rejected"; w.reviewed_at = nowIso(); w.reviewer_notes = `Cancelled by ${profile.full_name}.`;
+      } else {
+        if (mine) return json({ error: "The other account holder needs to confirm this request." }, { status: 403 });
+        if (action === "confirm") {
+          w.status = "pending";
+          w.confirmed_by = uid; w.confirmed_by_name = profile.full_name; w.confirmed_at = nowIso();
+        } else {
+          w.status = "rejected"; w.reviewed_at = nowIso();
+          w.declined_by = uid; w.declined_by_name = profile.full_name;
+          w.reviewer_notes = `Declined by ${profile.full_name}` + (note ? `: ${note}` : ".");
+        }
+      }
+      await saveRecord("withdrawal", w);
+      return json({ ok: true, request: w });
     }
     if (seg === "withdrawals" && method === "POST") {
       const b = await readJson(req);
@@ -62,12 +115,13 @@ export default async (req: Request) => {
       if (!s(b.reason)) return json({ error: "Please give a reason." }, { status: 400 });
       if (!b.confirm_bank_on_file) return json({ error: "Please confirm the bank-on-file statement." }, { status: 400 });
       const rec = {
-        id: newId(), user_id: uid, submitted_at: nowIso(), status: "pending", reviewed_at: null, reviewed_by: null, reviewer_notes: null,
+        id: newId(), user_id: owner, submitted_by: uid, submitted_by_name: profile.full_name,
+        submitted_at: nowIso(), status: joint ? WITHDRAWAL_AWAITING : "pending", reviewed_at: null, reviewed_by: null, reviewer_notes: null,
         investment_vehicle_id: s(b.investment_vehicle_id), withdrawal_type: type, amount, currency: s(b.currency),
         reason: s(b.reason), confirm_bank_on_file: true, additional_notes: s(b.additional_notes),
       };
       await saveRecord("withdrawal", rec);
-      return json({ ok: true, request: rec });
+      return json({ ok: true, request: rec, awaiting_co_holder: joint });
     }
 
     /* ------------------------------------------ address / bank update reqs */

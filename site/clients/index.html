@@ -148,6 +148,17 @@
       document.getElementById('profileName').textContent = profile.full_name;
       document.getElementById('profileReference').textContent = profile.client_reference || '—';
       document.getElementById('profileAddress').textContent = fmtAddress(profile);
+      if (data.joint) {
+        var others = data.joint.holders.filter(function (h) { return !h.you; }).map(function (h) { return h.full_name; });
+        document.getElementById('refText').textContent += ' · Joint account with ' + others.join(', ');
+        if (data.awaiting_you) {
+          var b = document.createElement('div');
+          b.className = 'alert info'; b.style.marginBottom = '1.5rem';
+          b.innerHTML = '<strong>' + data.awaiting_you + ' withdrawal request' + (data.awaiting_you === 1 ? ' needs' : 's need') + ' your confirmation.</strong> <a href="/clients/withdrawal/">Review it now →</a>';
+          var main = document.querySelector('.portal-main');
+          main.insertBefore(b, main.querySelector('.card'));
+        }
+      }
 
       var vehicles = data.vehicles || [];
       var content = document.getElementById('vehiclesContent');

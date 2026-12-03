@@ -143,10 +143,18 @@
     function renderClients(clients) {
       var content = document.getElementById('clientsContent');
       if (clients.length === 0) { content.innerHTML = '<p style="color:var(--gray-light); font-size:0.875rem;">No clients yet.</p>'; return; }
+      // Joint accounts: list each co-holder directly under its primary holder.
+      var ordered = [];
+      clients.filter(function (c) { return c.joint_role !== 'co_holder'; }).forEach(function (c) {
+        ordered.push(c);
+        if (c.joint_role === 'primary') clients.forEach(function (o) { if (o.joint_role === 'co_holder' && o.joint_owner === c.user_id) ordered.push(o); });
+      });
+      clients.forEach(function (o) { if (ordered.indexOf(o) === -1) ordered.push(o); }); // safety: orphaned co-holders
       var rows = '';
-      clients.forEach(function (c) {
+      ordered.forEach(function (c) {
+        var tag = c.joint_role ? ' <span class="status-pill neutral" title="Joint with ' + window.mcEscape((c.joint_with || []).join(', ')) + '">' + (c.joint_role === 'primary' ? 'Joint' : 'Co-holder') + '</span>' : '';
         rows += '<tr>' +
-          '<td>' + window.mcEscape(c.full_name) + '</td>' +
+          '<td' + (c.joint_role === 'co_holder' ? ' style="padding-left:1.75rem;"' : '') + '>' + (c.joint_role === 'co_holder' ? '↳ ' : '') + window.mcEscape(c.full_name) + tag + '</td>' +
           '<td>' + window.mcEscape(c.email) + '</td>' +
           '<td>' + window.mcEscape(c.client_reference || '—') + '</td>' +
           '<td style="text-transform:capitalize;">' + window.mcEscape(c.status) + '</td>' +

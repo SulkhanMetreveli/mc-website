@@ -81,6 +81,20 @@ app and sign in at `/staff/login/`.
   client's Document Center; bank, passport and withdrawal approvals only
   record the decision — action them in your banking/custodian systems after
   verifying the client by phone.
+  **Joint accounts** (e.g. husband and wife): open the first holder's client
+  page → *Joint Account* → *Add Co-Holder* (a new email creates a new login and
+  shows its temporary password once; an existing client can be linked only if
+  they have no vehicles, statements or withdrawals of their own). Every holder
+  has their **own** login, two-factor, onboarding/KYC, address and personal
+  documents. They **share** the primary holder's investment vehicles,
+  statements, payout bank account and withdrawals — all managed on the primary
+  holder's page; a co-holder's page shows them read-only. A withdrawal requested
+  by one holder shows as *Awaiting Co-Holder* and only enters the review queue
+  after another holder confirms it in their own portal (they can also decline;
+  the requester can cancel). Suspending the primary blocks every holder;
+  suspending a co-holder blocks only them. *Remove from Joint Account* turns a
+  co-holder back into a separate client (personal records kept, shared access
+  gone, signed out).
 - **Operations Management** — served at met.capital/operations/ (proxied
   from the metoperationscontrol Netlify site; its own login).
 - **Sales Pipeline** — links to qo-lp-dashboard.netlify.app (its own login).
