@@ -95,6 +95,12 @@ app and sign in at `/staff/login/`.
   suspending a co-holder blocks only them. *Remove from Joint Account* turns a
   co-holder back into a separate client (personal records kept, shared access
   gone, signed out).
+  **Deleting a client** (Super Admins only): *Delete Client* at the bottom of
+  the client page, confirmed by typing the client's full name. It permanently
+  removes the profile, vehicles, Document Center and KYC files, every request
+  and submission, and the login (a login that is also an admin is kept; only
+  its client access goes). Delete a joint account's co-holders before its
+  primary. To block someone temporarily instead, set Status to Suspended.
 - **Operations Management** — served at met.capital/operations/ (proxied
   from the metoperationscontrol Netlify site; its own login).
 - **Sales Pipeline** — links to qo-lp-dashboard.netlify.app (its own login).

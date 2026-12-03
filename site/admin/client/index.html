@@ -245,6 +245,15 @@
       <div id="sharedNoteWithdrawals"></div>
       <div class="card"><div id="withdrawalRequestsContent"><p style="color:var(--gray-light); font-size:0.875rem;">Loading…</p></div></div>
     </div>
+
+    <!-- DELETE CLIENT (Super Admin only) -->
+    <div class="section-block" id="deleteSection" style="display:none;">
+      <h2>Delete Client</h2>
+      <div class="card">
+        <p style="font-size:0.875rem; margin-top:0;">Permanently removes this client: their profile, investment vehicles, Document Center files, KYC files, all requests and submissions, and their login (an admin login is kept, only its client access is removed). This cannot be undone. A primary holder of a joint account can only be deleted after its co-holders are deleted or removed.</p>
+        <button type="button" class="btn-small danger" id="deleteClientBtn">Delete Client Permanently</button>
+      </div>
+    </div>
   </main>
 
     <script src="/clients/assets/portal.js"></script>
@@ -993,10 +1002,22 @@
       });
     }
 
+    document.getElementById('deleteClientBtn').addEventListener('click', async function () {
+      var name = data && data.profile ? data.profile.full_name : '';
+      var typed = window.prompt('This permanently deletes ' + name + ' and all their records and files. It cannot be undone.\n\nType the client\'s full name to confirm:');
+      if (typed === null) return;
+      if (typed.trim() !== String(name).trim()) { showAlert('The name did not match. Nothing was deleted.', 'error'); return; }
+      try {
+        await window.mcApi('/admin/clients/' + targetUserId, { method: 'DELETE', body: { confirm_name: typed.trim() } });
+        window.location.href = '/admin/clients/';
+      } catch (err) { showAlert('Could not delete: ' + err.message, 'error'); }
+    });
+
     (async function init() {
       var session = await window.mcRequireAdminSession('/admin/client/?u=' + targetUserId);
       if (!session) return;
       if (!window.mcHasApp('client_dashboard')) { window.location.href = '/admin/?denied_app=client_dashboard'; return; }
+      if (window.mcIsSuperAdmin && window.mcIsSuperAdmin()) document.getElementById('deleteSection').style.display = '';
       var d = await loadAll();
       if (d && d.user) {
         var el = document.getElementById('mfaStatusNote');

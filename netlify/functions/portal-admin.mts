@@ -218,6 +218,43 @@ export default async (req: Request) => {
         return json({ ok: true });
       }
 
+      // Permanently delete a client: profile, every record and file under them,
+      // their sessions and (unless the login is also an admin) the login itself.
+      // Super Admin only; the full name must be typed back as confirmation.
+      if (!sub && method === "DELETE") {
+        if (!isSuperAdmin(me)) return json({ error: "Only a Super Admin can delete a client." }, { status: 403 });
+        const b = await readJson(req).catch(() => ({} as any));
+        if (s(b.confirm_name) !== s(profile.full_name)) return json({ error: "Type the client's full name exactly to confirm." }, { status: 400 });
+        if (!coHolder && (await listAccountHolders(uid)).length > 1) {
+          return json({ error: "This is the primary holder of a joint account. Delete or remove its co-holders first." }, { status: 409 });
+        }
+        for (const kind of ["vehicle", "document", "withdrawal", "addrreq", "onboarding", "docsub", "gendoc"]) {
+          const listed = await meta.list({ prefix: `${kind}:${uid}:` });
+          for (const bl of listed.blobs || []) await meta.delete(bl.key).catch(() => {});
+        }
+        for (const prefix of [`client-documents/${uid}/`, `kyc-files/${uid}/`]) {
+          const listed = await files.list({ prefix });
+          for (const bl of listed.blobs || []) await files.delete(bl.key).catch(() => {});
+        }
+        await meta.delete(`client:${uid}`);
+        await destroyAllSessionsFor(uid);
+        await forgetDevices(uid);
+        const u = await getUser(uid);
+        if (u) {
+          if (u.admin) { u.is_client = false; await saveUser(u); }
+          else {
+            await meta.delete(`user:${uid}`);
+            await meta.delete(`email:${u.email}`).catch(() => {});
+            await meta.delete(`loginfail:${u.email}`).catch(() => {});
+          }
+        }
+        if (coHolder) {
+          const primary = await getClient(owner);
+          if (primary) { primary.has_co_holders = (await listAccountHolders(owner)).length > 1; await saveClient(primary); }
+        }
+        return json({ ok: true, login_kept: !!(u && u.admin) });
+      }
+
       if (!sub && method === "GET") {
         const [vehicles, documents, ownDocs, docsub, gendoc, onboarding, addrreq, withdrawals, user, all] = await Promise.all([
           listRecords("vehicle", owner), listRecords("document", owner), coHolder ? listRecords("document", uid) : Promise.resolve([]),
